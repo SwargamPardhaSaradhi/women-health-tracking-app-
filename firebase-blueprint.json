@@ -1,0 +1,65 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Stores user basic information and safety settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Unique identifier for the user." },
+        "displayName": { "type": "string", "description": "User's full name." },
+        "email": { "type": "string", "format": "email", "description": "User's email address." },
+        "photoURL": { "type": "string", "format": "uri", "description": "URL to the user's profile picture." },
+        "role": { "type": "string", "enum": ["user", "admin"], "description": "User's role in the system." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When the profile was created." }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "Contact": {
+      "title": "Trusted Contact",
+      "description": "A contact person to be notified in case of emergency.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique identifier for the contact." },
+        "name": { "type": "string", "description": "Contact's name." },
+        "phone": { "type": "string", "description": "Contact's phone number." },
+        "relation": { "type": "string", "description": "Relation to the user (e.g., Mom, Friend)." },
+        "ownerUid": { "type": "string", "description": "The UID of the user who owns this contact." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When the contact was added." }
+      },
+      "required": ["id", "name", "phone", "ownerUid", "createdAt"]
+    },
+    "Alert": {
+      "title": "Safety Alert",
+      "description": "Records of SOS alerts triggered by the user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique identifier for the alert." },
+        "userUid": { "type": "string", "description": "The UID of the user who triggered the alert." },
+        "location": {
+          "type": "object",
+          "properties": {
+            "lat": { "type": "number" },
+            "lng": { "type": "number" }
+          }
+        },
+        "timestamp": { "type": "string", "format": "date-time", "description": "When the alert was triggered." },
+        "status": { "type": "string", "enum": ["active", "resolved"], "description": "Current status of the alert." }
+      },
+      "required": ["id", "userUid", "timestamp", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Collection of user profiles."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": "Contact",
+      "description": "Subcollection of trusted contacts for a specific user."
+    },
+    "/alerts/{alertId}": {
+      "schema": "Alert",
+      "description": "Collection of safety alerts triggered."
+    }
+  }
+}

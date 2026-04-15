@@ -1,0 +1,8 @@
+{
+  "name": "Guardian - Women Safety App",
+  "description": "A comprehensive safety companion for women featuring instant SOS alerts, trusted contact management, real-time safety mapping, and AI-powered safety resources.",
+  "requestFramePermissions": [
+    "geolocation",
+    "microphone"
+  ]
+}

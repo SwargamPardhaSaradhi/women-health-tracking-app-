@@ -1,0 +1,838 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  Shield, 
+  Phone, 
+  MapPin, 
+  BookOpen, 
+  Settings, 
+  AlertCircle,
+  Home,
+  User,
+  LogOut,
+  ChevronRight,
+  Plus,
+  Trash2,
+  Search,
+  MessageSquare,
+  Navigation
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { BrowserRouter, Routes, Route, Link, useNavigate, useLocation, Navigate } from 'react-router-dom';
+import { cn } from './lib/utils';
+import { getSafetyAdvice, findSafePlaces } from './services/geminiService';
+import Markdown from 'react-markdown';
+import { 
+  auth, 
+  db, 
+  googleProvider, 
+  handleFirestoreError, 
+  OperationType, 
+  type User as FirebaseUser 
+} from './firebase';
+import { 
+  signInWithPopup, 
+  signOut, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  doc, 
+  setDoc, 
+  getDoc, 
+  collection, 
+  onSnapshot, 
+  query, 
+  where, 
+  addDoc, 
+  deleteDoc, 
+  Timestamp,
+  orderBy
+} from 'firebase/firestore';
+
+// --- Error Boundary ---
+class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean, error: any }> {
+  constructor(props: any) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: any, errorInfo: any) {
+    console.error("ErrorBoundary caught an error", error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      let message = "Something went wrong. Please try again later.";
+      try {
+        const parsed = JSON.parse(this.state.error.message);
+        if (parsed.error) message = `Error: ${parsed.error}`;
+      } catch (e) {
+        // Not a JSON error
+      }
+      return (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-rose-50">
+          <div className="bg-white p-8 rounded-3xl shadow-xl max-w-sm text-center space-y-4">
+            <AlertCircle size={48} className="text-rose-600 mx-auto" />
+            <h2 className="text-xl font-bold text-slate-900">Oops!</h2>
+            <p className="text-slate-600 text-sm">{message}</p>
+            <button 
+              onClick={() => window.location.reload()}
+              className="w-full bg-rose-600 text-white py-3 rounded-2xl font-bold"
+            >
+              Reload App
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
+// --- Types ---
+interface Contact {
+  id: string;
+  name: string;
+  phone: string;
+  relation: string;
+  ownerUid: string;
+  createdAt: any;
+}
+
+// --- Auth Context Mock (Simple) ---
+const useAuth = () => {
+  const [user, setUser] = useState<FirebaseUser | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    return onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setLoading(false);
+      if (u) {
+        // Sync user to Firestore
+        const userRef = doc(db, 'users', u.uid);
+        setDoc(userRef, {
+          uid: u.uid,
+          displayName: u.displayName,
+          email: u.email,
+          photoURL: u.photoURL,
+          role: 'user',
+          createdAt: Timestamp.now()
+        }, { merge: true }).catch(e => handleFirestoreError(e, OperationType.WRITE, `users/${u.uid}`));
+      }
+    });
+  }, []);
+
+  return { user, loading };
+};
+
+// --- Components ---
+
+const Navbar = () => {
+  const location = useLocation();
+  const navItems = [
+    { path: '/', icon: Home, label: 'Home' },
+    { path: '/map', icon: MapPin, label: 'Safe Map' },
+    { path: '/contacts', icon: Phone, label: 'Contacts' },
+    { path: '/resources', icon: BookOpen, label: 'Resources' },
+    { path: '/profile', icon: User, label: 'Profile' },
+  ];
+
+  if (location.pathname === '/login') return null;
+
+  return (
+    <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-slate-100 px-6 py-3 z-50">
+      <div className="max-w-md mx-auto flex justify-between items-center">
+        {navItems.map((item) => {
+          const isActive = location.pathname === item.path;
+          return (
+            <Link 
+              key={item.path} 
+              to={item.path}
+              className={cn(
+                "flex flex-col items-center gap-1 transition-colors",
+                isActive ? "text-rose-600" : "text-slate-400 hover:text-slate-600"
+              )}
+            >
+              <item.icon size={24} strokeWidth={isActive ? 2.5 : 2} />
+              <span className="text-[10px] font-medium uppercase tracking-wider">{item.label}</span>
+            </Link>
+          );
+        })}
+      </div>
+    </nav>
+  );
+};
+
+// --- Pages ---
+
+const LoginPage = () => {
+  const navigate = useNavigate();
+  const [loading, setLoading] = useState(false);
+
+  const handleGoogleLogin = async () => {
+    setLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      navigate('/');
+    } catch (error) {
+      console.error("Login failed", error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col items-center justify-center p-8 bg-gradient-to-b from-rose-50 to-white">
+      <motion.div 
+        initial={{ opacity: 0, y: 20 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="w-full max-w-sm space-y-8"
+      >
+        <div className="text-center">
+          <div className="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-rose-600 text-white mb-6 shadow-xl shadow-rose-200">
+            <Shield size={40} />
+          </div>
+          <h1 className="text-4xl font-bold text-slate-900 tracking-tight">Guardian</h1>
+          <p className="text-slate-500 mt-2">Your personal safety companion</p>
+        </div>
+
+        <div className="space-y-4">
+          <button 
+            onClick={handleGoogleLogin}
+            disabled={loading}
+            className="w-full bg-slate-900 text-white py-4 rounded-2xl font-bold hover:bg-slate-800 transition-all shadow-lg active:scale-[0.98] flex items-center justify-center gap-3"
+          >
+            {loading ? (
+              <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+            ) : (
+              <>
+                <img src="https://www.google.com/favicon.ico" className="w-5 h-5" alt="Google" />
+                Continue with Google
+              </>
+            )}
+          </button>
+          
+          <p className="text-center text-xs text-slate-400 px-4">
+            By continuing, you agree to our Terms of Service and Privacy Policy.
+          </p>
+        </div>
+      </motion.div>
+    </div>
+  );
+};
+
+const Dashboard = () => {
+  const { user } = useAuth();
+  const [isSOSActive, setIsSOSActive] = useState(false);
+  const [countdown, setCountdown] = useState(5);
+
+  // Sound effects
+  const playBeep = () => {
+    const audio = new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg');
+    audio.play().catch(e => console.log('Audio play blocked:', e));
+  };
+
+  const playAlarm = () => {
+    const audio = new Audio('https://actions.google.com/sounds/v1/alarms/alarm_clock.ogg');
+    audio.loop = true;
+    audio.play().catch(e => console.log('Audio play blocked:', e));
+    return audio;
+  };
+
+  useEffect(() => {
+    let timer: NodeJS.Timeout;
+    let alarmAudio: HTMLAudioElement | null = null;
+
+    if (isSOSActive && countdown > 0) {
+      playBeep();
+      timer = setInterval(() => setCountdown(c => c - 1), 1000);
+    } else if (countdown === 0) {
+      alarmAudio = playAlarm();
+      
+      // Record alert in Firestore
+      if (user) {
+        const alertId = Date.now().toString();
+        const alertRef = doc(db, 'alerts', alertId);
+        setDoc(alertRef, {
+          id: alertId,
+          userUid: user.uid,
+          timestamp: Timestamp.now(),
+          status: 'active'
+        }).catch(e => handleFirestoreError(e, OperationType.WRITE, `alerts/${alertId}`));
+      }
+      
+      console.log("SOS TRIGGERED");
+    }
+    
+    return () => {
+      clearInterval(timer);
+      if (alarmAudio) {
+        alarmAudio.pause();
+        alarmAudio.currentTime = 0;
+      }
+    };
+  }, [isSOSActive, countdown, user]);
+
+  const handleSOS = () => {
+    setIsSOSActive(true);
+  };
+
+  const cancelSOS = () => {
+    setIsSOSActive(false);
+    setCountdown(5);
+  };
+
+  return (
+    <div className="p-6 pb-24 max-w-md mx-auto space-y-8">
+      <header className="flex justify-between items-start">
+        <div>
+          <h2 className="text-3xl font-bold text-slate-900">Hello, {user?.displayName?.split(' ')[0] || 'User'}</h2>
+          <p className="text-slate-500">You are currently safe.</p>
+        </div>
+        <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center overflow-hidden border-2 border-white shadow-sm">
+          {user?.photoURL ? (
+            <img src={user.photoURL} alt="Profile" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+          ) : (
+            <User size={24} className="text-slate-600" />
+          )}
+        </div>
+      </header>
+
+      <div className="relative flex justify-center py-12">
+        <AnimatePresence mode="wait">
+          {!isSOSActive ? (
+            <motion.button
+              key="sos-btn"
+              initial={{ scale: 0.8, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 1.2, opacity: 0 }}
+              onClick={handleSOS}
+              className="w-64 h-64 rounded-full bg-rose-600 text-white flex flex-col items-center justify-center shadow-2xl shadow-rose-200 relative z-10 active:scale-95 transition-transform"
+            >
+              <AlertCircle size={64} className="mb-2" />
+              <span className="text-3xl font-black uppercase tracking-tighter">SOS</span>
+              <span className="text-xs font-medium opacity-80 mt-1">Press for 3 seconds</span>
+              
+              {/* Pulsing rings */}
+              <div className="absolute inset-0 rounded-full border-4 border-rose-500 animate-ping opacity-20" />
+              <div className="absolute inset-0 rounded-full border-4 border-rose-400 animate-ping opacity-10 delay-300" />
+            </motion.button>
+          ) : (
+            <motion.div
+              key="sos-countdown"
+              initial={{ scale: 0.8, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              className="w-64 h-64 rounded-full bg-slate-900 text-white flex flex-col items-center justify-center shadow-2xl relative z-10"
+            >
+              <span className="text-6xl font-black mb-2">{countdown}</span>
+              <span className="text-sm font-medium opacity-80">Sending Alert...</span>
+              <button 
+                onClick={cancelSOS}
+                className="mt-4 px-6 py-2 bg-white/10 rounded-full text-xs font-bold uppercase tracking-widest hover:bg-white/20 transition-colors"
+              >
+                Cancel
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      <div className="grid grid-cols-2 gap-4">
+        <div className="p-4 rounded-3xl bg-emerald-50 border border-emerald-100 space-y-2">
+          <div className="w-10 h-10 rounded-2xl bg-emerald-500 text-white flex items-center justify-center">
+            <Shield size={20} />
+          </div>
+          <h3 className="font-bold text-emerald-900">Safe Zone</h3>
+          <p className="text-xs text-emerald-700">You are in a verified safe area.</p>
+        </div>
+        <div className="p-4 rounded-3xl bg-blue-50 border border-blue-100 space-y-2">
+          <div className="w-10 h-10 rounded-2xl bg-blue-500 text-white flex items-center justify-center">
+            <Phone size={20} />
+          </div>
+          <h3 className="font-bold text-blue-900">Fake Call</h3>
+          <p className="text-xs text-blue-700">Trigger a fake incoming call.</p>
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        <h3 className="text-lg font-bold text-slate-900">Quick Actions</h3>
+        <div className="space-y-2">
+          {[
+            { icon: Navigation, label: 'Track My Trip', color: 'bg-indigo-50 text-indigo-600' },
+            { icon: MessageSquare, label: 'Share Live Location', color: 'bg-amber-50 text-amber-600' },
+          ].map((action, i) => (
+            <button key={i} className="w-full p-4 rounded-2xl bg-white border border-slate-100 flex items-center justify-between hover:bg-slate-50 transition-colors">
+              <div className="flex items-center gap-4">
+                <div className={cn("w-10 h-10 rounded-xl flex items-center justify-center", action.color)}>
+                  <action.icon size={20} />
+                </div>
+                <span className="font-semibold text-slate-700">{action.label}</span>
+              </div>
+              <ChevronRight size={20} className="text-slate-300" />
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const SafeMap = () => {
+  const [location, setLocation] = useState<{lat: number, lng: number} | null>(null);
+  const [safePlaces, setSafePlaces] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setLocation(coords);
+        fetchPlaces(coords.lat, coords.lng);
+      },
+      (err) => console.error(err)
+    );
+  }, []);
+
+  const fetchPlaces = async (lat: number, lng: number) => {
+    setLoading(true);
+    try {
+      const data = await findSafePlaces(lat, lng);
+      setSafePlaces(data);
+    } catch (error) {
+      console.error(error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="p-6 pb-24 max-w-md mx-auto space-y-6">
+      <header>
+        <h2 className="text-3xl font-bold text-slate-900">Safe Map</h2>
+        <p className="text-slate-500">Find help near your current location.</p>
+      </header>
+
+      <div className="w-full aspect-square bg-slate-100 rounded-3xl overflow-hidden relative border border-slate-200">
+        {/* Mock Map View */}
+        <div className="absolute inset-0 flex items-center justify-center">
+          <MapPin size={48} className="text-rose-600 animate-bounce" />
+        </div>
+        <div className="absolute bottom-4 left-4 right-4 bg-white/90 backdrop-blur p-4 rounded-2xl border border-white/20 shadow-lg">
+          <div className="flex items-center gap-3">
+            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="text-xs font-bold text-slate-700 uppercase tracking-widest">Current Location Active</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        <h3 className="text-lg font-bold text-slate-900">Nearby Safe Havens</h3>
+        {loading ? (
+          <div className="space-y-3">
+            {[1, 2, 3].map(i => (
+              <div key={i} className="h-20 bg-slate-50 rounded-2xl animate-pulse" />
+            ))}
+          </div>
+        ) : safePlaces ? (
+          <div className="space-y-3">
+            <div className="p-4 bg-white border border-slate-100 rounded-2xl prose prose-sm max-w-none">
+              <Markdown>{safePlaces.text}</Markdown>
+            </div>
+            {safePlaces.grounding?.map((chunk: any, i: number) => (
+              chunk.maps && (
+                <a 
+                  key={i} 
+                  href={chunk.maps.uri} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between p-4 bg-rose-50 border border-rose-100 rounded-2xl text-rose-700 font-semibold hover:bg-rose-100 transition-colors"
+                >
+                  <div className="flex items-center gap-3">
+                    <MapPin size={18} />
+                    <span>{chunk.maps.title || 'View on Maps'}</span>
+                  </div>
+                  <ChevronRight size={18} />
+                </a>
+              )
+            ))}
+          </div>
+        ) : (
+          <div className="text-center py-12 text-slate-400">
+            <Search size={48} className="mx-auto mb-4 opacity-20" />
+            <p>Searching for nearby police stations and hospitals...</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ContactsPage = () => {
+  const { user } = useAuth();
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [isAdding, setIsAdding] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const path = `users/${user.uid}/contacts`;
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'));
+    
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Contact));
+      setContacts(list);
+      setLoading(false);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    });
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const addContact = async () => {
+    if (newName && newPhone && user) {
+      const contactId = Date.now().toString();
+      const path = `users/${user.uid}/contacts`;
+      try {
+        await setDoc(doc(db, path, contactId), {
+          id: contactId,
+          name: newName,
+          phone: newPhone,
+          relation: 'Trusted',
+          ownerUid: user.uid,
+          createdAt: Timestamp.now()
+        });
+        setNewName('');
+        setNewPhone('');
+        setIsAdding(false);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    }
+  };
+
+  const deleteContact = async (id: string) => {
+    if (!user) return;
+    const path = `users/${user.uid}/contacts`;
+    try {
+      await deleteDoc(doc(db, path, id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  };
+
+  return (
+    <div className="p-6 pb-24 max-w-md mx-auto space-y-6">
+      <header className="flex justify-between items-end">
+        <div>
+          <h2 className="text-3xl font-bold text-slate-900">Trusted Contacts</h2>
+          <p className="text-slate-500">Who should we alert in emergency?</p>
+        </div>
+        <button 
+          onClick={() => setIsAdding(true)}
+          className="w-12 h-12 rounded-2xl bg-rose-600 text-white flex items-center justify-center shadow-lg shadow-rose-200 active:scale-90 transition-transform"
+        >
+          <Plus size={24} />
+        </button>
+      </header>
+
+      <div className="space-y-3">
+        {loading ? (
+          <div className="text-center py-12 text-slate-400 animate-pulse">Loading contacts...</div>
+        ) : contacts.length === 0 ? (
+          <div className="text-center py-12 text-slate-400">
+            <User size={48} className="mx-auto mb-4 opacity-20" />
+            <p>No trusted contacts yet.</p>
+          </div>
+        ) : (
+          contacts.map((contact) => (
+            <motion.div 
+              layout
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+              key={contact.id} 
+              className="p-4 bg-white border border-slate-100 rounded-3xl flex items-center justify-between group"
+            >
+              <div className="flex items-center gap-4">
+                <div className="w-12 h-12 rounded-2xl bg-slate-50 text-slate-400 flex items-center justify-center group-hover:bg-rose-50 group-hover:text-rose-500 transition-colors">
+                  <User size={24} />
+                </div>
+                <div>
+                  <h4 className="font-bold text-slate-900">{contact.name}</h4>
+                  <p className="text-xs text-slate-500">{contact.phone} • {contact.relation}</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => deleteContact(contact.id)}
+                className="p-2 text-slate-300 hover:text-rose-500 transition-colors"
+              >
+                <Trash2 size={20} />
+              </button>
+            </motion.div>
+          ))
+        )}
+      </div>
+
+      <AnimatePresence>
+        {isAdding && (
+          <motion.div 
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.9 }}
+            className="fixed inset-0 z-[60] flex items-center justify-center p-6 bg-slate-900/40 backdrop-blur-sm"
+          >
+            <div className="w-full max-w-sm bg-white rounded-3xl p-8 shadow-2xl space-y-6">
+              <h3 className="text-xl font-bold text-slate-900">Add Trusted Contact</h3>
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-widest text-slate-400">Name</label>
+                  <input 
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    className="w-full px-4 py-3 rounded-2xl bg-slate-50 border-none focus:ring-2 focus:ring-rose-500"
+                    placeholder="e.g. Sarah Smith"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-widest text-slate-400">Phone Number</label>
+                  <input 
+                    value={newPhone}
+                    onChange={(e) => setNewPhone(e.target.value)}
+                    className="w-full px-4 py-3 rounded-2xl bg-slate-50 border-none focus:ring-2 focus:ring-rose-500"
+                    placeholder="+1 000 000 0000"
+                  />
+                </div>
+              </div>
+              <div className="flex gap-3">
+                <button 
+                  onClick={() => setIsAdding(false)}
+                  className="flex-1 py-3 rounded-2xl font-bold text-slate-500 hover:bg-slate-50 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button 
+                  onClick={addContact}
+                  className="flex-1 py-3 rounded-2xl font-bold bg-rose-600 text-white shadow-lg shadow-rose-200"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};
+
+const ResourcesPage = () => {
+  const [query, setQuery] = useState('');
+  const [advice, setAdvice] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const handleAskAI = async () => {
+    if (!query) return;
+    setLoading(true);
+    try {
+      const res = await getSafetyAdvice(query);
+      setAdvice(res || null);
+    } catch (error) {
+      console.error(error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="p-6 pb-24 max-w-md mx-auto space-y-6">
+      <header>
+        <h2 className="text-3xl font-bold text-slate-900">Resources</h2>
+        <p className="text-slate-500">Learn how to stay safe in any situation.</p>
+      </header>
+
+      <div className="p-6 rounded-3xl bg-slate-900 text-white space-y-4 shadow-xl">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-rose-500 flex items-center justify-center">
+            <Shield size={20} />
+          </div>
+          <h3 className="font-bold">AI Safety Assistant</h3>
+        </div>
+        <p className="text-sm text-slate-400">Ask for advice on how to handle specific situations or learn safety tips.</p>
+        <div className="relative">
+          <input 
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleAskAI()}
+            placeholder="e.g. How to stay safe while traveling alone?"
+            className="w-full bg-white/10 border-none rounded-2xl py-4 pl-4 pr-12 text-sm focus:ring-2 focus:ring-rose-500 placeholder:text-slate-500"
+          />
+          <button 
+            onClick={handleAskAI}
+            disabled={loading}
+            className="absolute right-2 top-2 bottom-2 w-10 bg-rose-600 rounded-xl flex items-center justify-center hover:bg-rose-500 transition-colors disabled:opacity-50"
+          >
+            {loading ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <ChevronRight size={20} />}
+          </button>
+        </div>
+        
+        <AnimatePresence>
+          {advice && (
+            <motion.div 
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              className="pt-4 border-t border-white/10 prose prose-invert prose-sm max-w-none"
+            >
+              <Markdown>{advice}</Markdown>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      <div className="space-y-4">
+        <h3 className="text-lg font-bold text-slate-900">Safety Guides</h3>
+        <div className="grid gap-3">
+          {[
+            { title: 'Public Transport Safety', time: '5 min read', color: 'bg-blue-50 text-blue-600' },
+            { title: 'Digital Privacy 101', time: '8 min read', color: 'bg-emerald-50 text-emerald-600' },
+            { title: 'Self Defense Basics', time: '12 min read', color: 'bg-rose-50 text-rose-600' },
+          ].map((guide, i) => (
+            <div key={i} className="p-4 bg-white border border-slate-100 rounded-2xl flex items-center justify-between hover:bg-slate-50 cursor-pointer transition-colors">
+              <div className="flex items-center gap-4">
+                <div className={cn("w-12 h-12 rounded-xl flex items-center justify-center", guide.color)}>
+                  <BookOpen size={24} />
+                </div>
+                <div>
+                  <h4 className="font-bold text-slate-900">{guide.title}</h4>
+                  <p className="text-xs text-slate-500">{guide.time}</p>
+                </div>
+              </div>
+              <ChevronRight size={20} className="text-slate-300" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const ProfilePage = () => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      navigate('/login');
+    } catch (error) {
+      console.error("Sign out failed", error);
+    }
+  };
+
+  return (
+    <div className="p-6 pb-24 max-w-md mx-auto space-y-8">
+      <header className="text-center">
+        <div className="relative inline-block">
+          <div className="w-24 h-24 rounded-full bg-slate-100 flex items-center justify-center border-4 border-white shadow-lg overflow-hidden">
+            {user?.photoURL ? (
+              <img src={user.photoURL} alt="Profile" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+            ) : (
+              <User size={48} className="text-slate-400" />
+            )}
+          </div>
+          <button className="absolute bottom-0 right-0 w-8 h-8 bg-rose-600 text-white rounded-full flex items-center justify-center border-2 border-white shadow-md">
+            <Plus size={16} />
+          </button>
+        </div>
+        <h2 className="text-2xl font-bold text-slate-900 mt-4">{user?.displayName || 'Guardian User'}</h2>
+        <p className="text-slate-500">{user?.email}</p>
+      </header>
+
+      <div className="space-y-6">
+        <div className="space-y-2">
+          <h3 className="text-xs font-bold uppercase tracking-widest text-slate-400 ml-1">App Settings</h3>
+          <div className="bg-white border border-slate-100 rounded-3xl overflow-hidden">
+            {[
+              { icon: Shield, label: 'Safety Settings', color: 'text-rose-500' },
+              { icon: Phone, label: 'Emergency Triggers', color: 'text-blue-500' },
+              { icon: MapPin, label: 'Location Privacy', color: 'text-emerald-500' },
+              { icon: Settings, label: 'General Settings', color: 'text-slate-500' },
+            ].map((item, i) => (
+              <button 
+                key={i} 
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-50 transition-colors border-b border-slate-50 last:border-0"
+              >
+                <div className="flex items-center gap-4">
+                  <item.icon size={20} className={item.color} />
+                  <span className="font-semibold text-slate-700">{item.label}</span>
+                </div>
+                <ChevronRight size={20} className="text-slate-300" />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <button 
+          onClick={handleSignOut}
+          className="w-full p-4 rounded-2xl bg-rose-50 text-rose-600 font-bold flex items-center justify-center gap-2 hover:bg-rose-100 transition-colors"
+        >
+          <LogOut size={20} />
+          Sign Out
+        </button>
+      </div>
+
+      <div className="text-center">
+        <p className="text-xs text-slate-400">Guardian Version 1.0.0</p>
+        <p className="text-xs text-slate-400 mt-1">Made with care for your safety</p>
+      </div>
+    </div>
+  );
+};
+
+// --- Protected Route ---
+const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
+  const { user, loading } = useAuth();
+  
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-rose-50">
+        <div className="w-10 h-10 border-4 border-rose-200 border-t-rose-600 rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to="/login" />;
+  }
+
+  return <>{children}</>;
+};
+
+// --- Main App ---
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <BrowserRouter>
+        <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+            <Route path="/map" element={<ProtectedRoute><SafeMap /></ProtectedRoute>} />
+            <Route path="/contacts" element={<ProtectedRoute><ContactsPage /></ProtectedRoute>} />
+            <Route path="/resources" element={<ProtectedRoute><ResourcesPage /></ProtectedRoute>} />
+            <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
+          </Routes>
+          <Navbar />
+        </div>
+      </BrowserRouter>
+    </ErrorBoundary>
+  );
+}
